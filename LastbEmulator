@@ -1,0 +1,93 @@
+# Funcția de afișare a utilizării
+usage() {
+    echo "Usage: $0 [-n NUM] [-s START_TIME] [-t END_TIME] [-p PERIOD] [last|lastb]"
+    exit 1
+}
+
+# Variabile implicite
+command_type="last"
+num_entries=0
+start_time=""
+end_time=""
+period=""
+files="/var/log/auth.log /var/log/auth.log.1 /var/log/auth.log.2.gz /var/log/auth.log.3.gz /var/log/auth.log.4.gz"
+
+# Procesarea argumentelor
+while getopts "n:s:t:p:" opt; do
+    case $opt in
+        n) num_entries=$OPTARG ;;
+        s) start_time=$OPTARG ;;
+        t) end_time=$OPTARG ;;
+        p) period=$OPTARG ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+if [[ $# -ge 1 ]]; then
+    command_type=$1
+fi
+
+# Verificare tip comandă (last sau lastb)
+if [[ "$command_type" != "last" && "$command_type" != "lastb" ]]; then
+    echo "Invalid command type: $command_type"
+    usage
+fi
+
+# Calcularea timpului pentru opțiunea -p (perioadă relativă)
+if [[ -n "$period" ]]; then
+    start_time=$(date -d "$period ago" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || echo "")
+    if [[ -z "$start_time" ]]; then
+        echo "Invalid period format for -p. Example: '1 day' or '2 hours'."
+        exit 1
+    fi
+fi
+
+# Filtrarea fișierelor și combinarea lor
+temp_file=$(mktemp)
+
+# Citire fișierele de log (inclusiv fișiere .gz)
+for file in $files; do
+    if [[ -f "$file" ]]; then
+        if [[ "$file" == *.gz ]]; then
+            # Utilizăm zcat pentru a citi fișierele comprimate
+            zcat "$file" >> "$temp_file"
+        else
+            cat "$file" >> "$temp_file"
+        fi
+    fi
+done
+
+# Filtrare loguri pe baza tipului de eveniment
+grep_pattern="New session"
+if [[ "$command_type" == "lastb" ]]; then
+    grep_pattern="Failed"
+fi
+
+# Afișarea antetului
+echo -e "Date       Time       User"
+
+# Procesare loguri și formatare
+grep --text "$grep_pattern" "$temp_file" | while read -r line; do
+    # Extrage data și ora (primele 3 câmpuri din log)
+    timestamp=$(echo "$line" | awk '{print $1, $2, $3}')
+    user=$(echo "$line" | grep -oP '(?<=user )\S+' | sed 's/\.$//')
+    date_part=$(echo "$timestamp" | cut -d'T' -f1)
+    time_part=$(echo "$timestamp" | cut -d'T' -f2 | cut -d'.' -f1)
+    datetime="$date_part $time_part"
+
+    # Filtrare după start_time și end_time
+    if [[ -n "$start_time" && "$datetime" < "$start_time" ]]; then
+        continue
+    fi
+    if [[ -n "$end_time" && "$datetime" > "$end_time" ]]; then
+        continue
+    fi
+
+    # Afișarea rezultatelor formatate
+    echo -e "$date_part  $time_part  $user"
+done | (if [[ "$num_entries" -gt 0 ]]; then head -n "$num_entries"; else cat; fi)
+
+# Curățare
+rm -f "$temp_file"
+
